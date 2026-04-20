@@ -34,13 +34,14 @@ typedef struct segLists {
 //Declearing the array of the segLists with the defined number, around like 15 bytes
 //since in doc it says should return 16 byte allignment
 static segLists *freeLists[totalBins];
-static char *blockStart; //Pointer to the start block
+static char *updatedHeap; //Points to the heap position
 
 //Helper function that simplifes the inline caluclation I was doing earlier
-
-static inline size_t allocate(size_t start, size_t alloc)
+//as we need to match the requirment of "always return 16-byte aligned pointers"
+//which we can do by taking the bytes at each point in the fence and returning it with allocate
+static inline size_t space(size_t bytes, size_t spread)
 {
-
+    return bytes | spread;
 }
 
 //This method is performs all the proper initalizations like allocating the heap
@@ -55,7 +56,7 @@ int mm_init(void)
 
     //Need to initalize the heap space using the mem_sbrk()
     //so that after we can set up the blocks at the start and end of the heap
-    blockStart = mem_sbrk(32);
+    char *blockStart = mem_sbrk(32);
     if (blockStart == NULL || blockStart == (void*) -1)
     {
         return -1;
@@ -63,12 +64,23 @@ int mm_init(void)
 
     //We do that by using fence blocks mentioned in the doc, so we allocate a tiny heap
     //region and mark the very start and very end as permenately allocated (removing edge cases)
-    size_t *leftFence = (size_t *) ((char *)blockStart + 8);
-    *leftFence = 0 | 0x1;  //allocating the pointers at the start then (we do +8) as that is the left of the fence
+    //Will use the helper method of the allocate to match the fence structure of the header, leftFence, space, rightFence
+    *(size_t* ) blockStart = 0;
 
-    //And for the right fence we do + 16 to match the requirment of "always return 16-byte aligned pointers"
-    //which matches the allocator due to the blockstart being 32 bits
-    size_t *rightFence = (size_t *) ((char *)blockStart + 16);
-    *rightFence = 0 | 0x1;
+    //Starting at the header allocation where we need to fill in the 8 bytes
+    size_t *headerFence = (size_t *) ((char *) blockStart + 8);
+    *headerFence = space(16, 1);
+
+    //Allocating the pointers at the start then (we do +16) to pass the header allocation that is already filled
+    size_t *leftFence = (size_t *) ((char *)blockStart + 16);
+    *leftFence = space(16, 1); 
+
+    //And for the right fence we do + 16 which matches the allocator due to the blockstart being 32 bits
+    //(reaching the end of allocation)
+    size_t *rightFence = (size_t *) ((char *)blockStart + 24);
+    *rightFence = space(0, 1);
+
+    //Points the byte to the proper heap position after allocation of the right fence
+    updatedHeap = blockStart + 24;
     return 0;
 }
