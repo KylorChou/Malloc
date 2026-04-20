@@ -52,8 +52,8 @@ static inline size_t allocateBits(size_t bits)
 }
 
 //This method is to get the total sized bits that were created but we 
-//mask it down to match and return the vaild bits (removing any extra uncessart bits)
-static inline size_t vaildBits(size_t bits)
+//mask it down to match and return the valid bits (removing any extra uncessart bits)
+static inline size_t validBits(size_t bits)
 {
     return bits & ~0xF; //(16 bit masking to match the spec)
 }
@@ -94,7 +94,7 @@ static segLists *foundBlock(size_t adjustedSize)
         {
             //This check is important as it able to exactly check if its the right size
             //for the specific block
-            if (vaildBits(matchBlock -> bitHeader) >= adjustedSize)
+            if (validBits(matchBlock -> bitHeader) >= adjustedSize)
             {
                 return matchBlock;
             }
@@ -110,7 +110,7 @@ static segLists *foundBlock(size_t adjustedSize)
 //so that the mm_malloc doesn't find it and assign a different pointer to it
 static void removeFoundBlock(segLists *blockRemove)
 {
-    int inBin = binBlockRange(vaildBits(blockRemove -> bitHeader));
+    int inBin = binBlockRange(validBits(blockRemove -> bitHeader));
 
     //We need to update all instances of what the block has
     //(i.e that next, prev cases basically)
@@ -137,7 +137,7 @@ static void removeFoundBlock(segLists *blockRemove)
 //Same concept but for adding blocks instead
 static void addBlocks(segLists *blocksAdd)
 {
-    int inBin2 = binBlockRange(vaildBits(blocksAdd -> bitHeader));
+    int inBin2 = binBlockRange(validBits(blocksAdd -> bitHeader));
 
     //Instead of checking at positions now we want to expand
     //the memory of the list
@@ -268,7 +268,7 @@ void *mm_malloc(size_t size)
     removeFoundBlock(ptrBlock);
 
     //But if the block is found to be to high after removal we got to split it 
-    size_t largeBlock = vaildBits(ptrBlock -> bitHeader);
+    size_t largeBlock = validBits(ptrBlock -> bitHeader);
     size_t remainderFound = largeBlock - matchedBlockSize; //remainder result of split
 
     if (remainderFound >= minBlockSize)
@@ -297,4 +297,79 @@ void *mm_malloc(size_t size)
     }
 
     return (void *) ((char* )ptrBlock + 8); //returns the pointer to the proper block
+}
+
+void mm_free(void *ptr)
+{
+    if (ptr == NULL)
+    {
+        return;
+    }
+
+    //Gets the block of the pointer and the size that needs to be freed
+    segLists *block = (segLists *)((char *)ptr - 8);
+    size_t blockSize = validBits(block -> bitHeader);
+
+    //Gets the neighbors of the block to check later for coalescing
+    segLists *rightNeighbor = (segLists *)((char *)block + validBits(block->bitHeader));
+    segLists *leftNeighbor = (segLists *)((char *)block - leftSize);
+
+    //Get the footer and the size of the left neighbor
+    size_t leftFooter = *((size_t *)((char *)block - 8));
+    size_t leftSize = validBits(leftFooter);
+
+    //Free the block by setting the allocated bit to 0
+    block->bitHeader = createSpace(blockSize, 0);
+    size_t *blockFooter = (size_t *)((char *)block + blockSize - 8);
+    *blockFooter = createSpace(blockSize, 0);
+
+    //Check if the right and left neighbors are free to coalesce
+    int rightFree = !allocateBits(rightNeighbor -> bitHeader);
+    int leftFree = !allocateBits(leftFooter);
+
+    //No coalescing since both neightbors are allocated, so the block is just added to the free list
+    if (!rightFree && !leftFree)
+    {
+        addBlocks(block);
+    }
+
+    //Coalesce with the right neighbor since it is free
+    else if (rightFree && !leftFree)
+    {
+        removeFoundBlock(rightNeighbor);
+        size_t newSize = blockSize + validBits(rightNeighbor -> bitHeader);
+        block -> bitHeader = createSpace(newSize, 0);
+        size_t *newFooter = (size_t *)((char *)block + newSize - 8);
+        *newFooter = createSpace(newSize, 0);
+        addBlocks(block);
+    }
+
+    //Coalesce with the left neighbor since it is free
+    else if (!rightFree && leftFree)
+    {
+        removeFoundBlock(leftNeighbor);
+        size_t newSize = blockSize + leftSize;
+        leftNeighbor -> bitHeader = createSpace(newSize, 0);
+        size_t *newFooter = (size_t *)((char *)leftNeighbor + newSize - 8);
+        *newFooter = createSpace(newSize, 0);
+        addBlocks(leftNeighbor);
+    }
+
+    //Coalesce with both neighbors since they are free
+    else
+    {
+        removeFoundBlock(rightNeighbor);
+        removeFoundBlock(leftNeighbor);
+        size_t newSize = blockSize + leftSize + validBits(rightNeighbor -> bitHeader);
+        leftNeighbor -> bitHeader = createSpace(newSize, 0);
+        size_t *newFooter = (size_t *)((char *)leftNeighbor + newSize - 8);
+        *newFooter = createSpace(newSize, 0);
+        addBlocks(leftNeighbor);
+
+    }
+}
+
+void *mm_realloc(void *ptr, size_t size)
+{
+
 }
