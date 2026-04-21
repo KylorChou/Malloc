@@ -89,7 +89,8 @@ static segLists *foundBlock(size_t adjustedSize)
     for (int z = sizeBlock; z < totalBins; z++)
     {
         matchBlock = freeLists[z]; //Fills up the foundBlock list with the bytes 
-        int searchCount = 0;
+        int searchCount = 0; //This is used to prevent searching through the whole list and just search through 
+        //the first 4 blocks of the list to find a match
         //Keeps searching until we find a block where it has to be removed from seg
         while (matchBlock != NULL)
         {
@@ -102,6 +103,8 @@ static segLists *foundBlock(size_t adjustedSize)
             matchBlock = matchBlock -> nextPos;
             searchCount++;
 
+            //If we search through more than 4 blocks in the list we break out and move to the next bin to search for a fit
+            //this is to prevent searching through the whole list and just search through the first 4 blocks of the list to find a match
             if (searchCount > 4)
             {
                 break;
@@ -162,7 +165,7 @@ static void addBlocks(segLists *blocksAdd)
 static segLists *expandHeap(size_t defaultSize)
 {
 
-   //Now we call the mem_sbrk() to initalize the heap space like in mm_init()
+   //Call the mem_sbrk() to initalize the heap space like in mm_init()
    char *newHeap = mem_sbrk(defaultSize);
    if (newHeap == (void*) -1)
    {
@@ -173,30 +176,44 @@ static segLists *expandHeap(size_t defaultSize)
    //that was updated at mm_init() and footers
    segLists *overWriteHead = (segLists * )(newHeap - 8);
 
+   //Get the left footer and check if the left neighbor is free to coalesce with the new heap space
    size_t leftFooter = *((size_t *)((char *)overWriteHead - 8));
    int leftFree = !allocateBits(leftFooter);
    size_t leftSize = validBits(leftFooter);
 
+   //If the left neighbor is free we want to coalesce with it and expand the heap space by 
+   //updating the headers and footers of the left neighbor
    if (leftFree)
    {
+        //We need to get the left neighbor to remove it from the list and then update the 
+        //headers and footers of the left neighbor to match the new heap space
         segLists *leftNeighbor = (segLists *)((char *)overWriteHead - leftSize);
         removeFoundBlock(leftNeighbor);
         size_t newSize = defaultSize + leftSize;
 
+        //Updating the headers and footers of the left neighbor to match the new heap space
+        //that is coalesced with the left neighbor
         leftNeighbor -> bitHeader = createSpace(newSize, 0);
         size_t *newFooter = (size_t *)((char *)leftNeighbor + newSize - 8);
         *newFooter = createSpace(newSize, 0);
 
+        //Then we overWrite at end to match the new heap space that is coalesced with the left neighbor
         size_t *newEnd = (size_t *)((char *)leftNeighbor + newSize);
         *newEnd = createSpace(0, 1);
 
+        //Check if the new end is properly marked as allocated and has 0 valid bits
+        assert(validBits(*newEnd) == 0 && allocateBits(*newEnd) == 1);
+
+        //Want to call the addBlocks to expand the list now with the new heap space that is coalesced with the left neighbor
         addBlocks(leftNeighbor);
         return leftNeighbor;
    }
+
+   //Otherwise we just need to write the new heap space as a free block and add it to the list
    else 
    {
+        //First we need to write the new heap space as a free block by filling in the header and footer
         overWriteHead -> bitHeader = createSpace(defaultSize, 0);
-
         size_t *overWriteFoot = (size_t *)((char *)overWriteHead + defaultSize -8);
         *overWriteFoot = createSpace(defaultSize , 0);
 
@@ -274,8 +291,13 @@ void *mm_malloc(size_t size)
 
     //Calling on the foundBlock method that matches or either having to expand the heap
     segLists *ptrBlock = foundBlock(matchedBlockSize);
+    
+    //If the block is not found then it could possible overwrite on other allocated chunks
     if (ptrBlock == NULL)
     {
+        //We need to call this helper method which catches and expands the heap, 
+        //we also want to expand the heap by the max of either the matched block size or 4096 bytes (page size) 
+        //to prevent having to expand the heap multiple times for larger allocations
         size_t expandSize;
         if (matchedBlockSize > 4096)
         {   
@@ -331,13 +353,18 @@ void *mm_malloc(size_t size)
 
 void mm_free(void *ptr)
 {
+    //Case where the pointer is null, so follow project specs and just return and do nothing
     if (ptr == NULL)
     {
         return;
     }
 
+    assert(ptr >= mem_heap_lo() && ptr <= mem_heap_hi()); //Check if the pointer is within the heap bounds
+
     //Gets the block of the pointer and the size that needs to be freed
     segLists *block = (segLists *)((char *)ptr - 8);
+
+    assert(allocateBits(block->bitHeader) == 1); //Check if the block is actually allocated before freeing
     size_t blockSize = validBits(block -> bitHeader);
 
     //Get the footer and the size of the left neighbor
@@ -368,6 +395,8 @@ void mm_free(void *ptr)
     //Coalesce with the right neighbor since it is free
     else if (rightFree && !leftFree)
     {
+        //We need to get the right neighbor to remove it from the list and then update the
+        //headers and footers of the block to match the new heap space that is coalesced with the right neighbor
         removeFoundBlock(rightNeighbor);
         size_t newSize = blockSize + validBits(rightNeighbor -> bitHeader);
         block -> bitHeader = createSpace(newSize, 0);
@@ -379,6 +408,8 @@ void mm_free(void *ptr)
     //Coalesce with the left neighbor since it is free
     else if (!rightFree && leftFree)
     {
+        //We need to get the left neighbor to remove it from the list and then update the
+        //headers and footers of the left neighbor to match the new heap space that is coalesced with the left neighbor
         removeFoundBlock(leftNeighbor);
         size_t newSize = blockSize + leftSize;
         leftNeighbor -> bitHeader = createSpace(newSize, 0);
@@ -390,6 +421,8 @@ void mm_free(void *ptr)
     //Coalesce with both neighbors since they are free
     else
     {
+        //We need to get both neighbors to remove it from the list and then update the
+        //headers and footers of the left neighbor to match the new heap space that is coalesced with both neighbors
         removeFoundBlock(rightNeighbor);
         removeFoundBlock(leftNeighbor);
         size_t newSize = blockSize + leftSize + validBits(rightNeighbor -> bitHeader);
@@ -416,7 +449,8 @@ void *mm_realloc(void *ptr, size_t size)
         return NULL;
     }
 
-    size_t matchedBlockSize = (size + 16 + (ALIGNMENT - 1)) & ~(ALIGNMENT - 1);// Adjusted size to include header/footer and align to 16 bytes
+    // Adjusted size to include header/footer and align to 16 bytes
+    size_t matchedBlockSize = (size + 16 + (ALIGNMENT - 1)) & ~(ALIGNMENT - 1);
 
     //Get the block of the pointer and the size that needs to be reallocated
     segLists *block = (segLists *)((char *)ptr - 8);
@@ -428,32 +462,44 @@ void *mm_realloc(void *ptr, size_t size)
         return ptr;
     }
 
+    //Check the right neighbor to see if we can expand into it without having to allocate a new block
     segLists *rightNeighbor = (segLists *)((char *)block + blockSize);
     int rightFree = !allocateBits(rightNeighbor -> bitHeader);
     size_t rightSize = validBits(rightNeighbor -> bitHeader);
 
+    //If the right neighbor is free and the combined size of the current block and the right neighbor 
+    //is enough to accommodate the new size, we can expand into the right neighbor
     if (rightSize == 0 && !rightFree)
     {
+        //We need to expand the heap by the difference between the matched block size and the current block size
         size_t extraSize = matchedBlockSize - blockSize;
 
+        //Call mem_sbrk to expand the heap by the extra size needed
         char *expandPtr = mem_sbrk(extraSize);
         if (expandPtr == (void *) -1)
         {
             return NULL; // Failed to expand the heap
         }
 
+        // Update the headers and footers of the block to match the new size after expansion
         block -> bitHeader = createSpace(matchedBlockSize, 1);
         size_t *newFooter = (size_t *)((char *)block + matchedBlockSize - 8);
         *newFooter = createSpace(matchedBlockSize, 1);
 
+        // Update the end of the heap to match the new size after expansion
         size_t *newEnd = (size_t *)((char *)block + matchedBlockSize);
         *newEnd = createSpace(0, 1);
 
+        //Return the same pointer since we were able to expand into the right neighbor without having to allocate a new block
         return ptr;
     }
 
+    //If the right neighbor is free and the combined size of the current block and the 
+    //right neighbor is enough to accommodate the new size, we can expand into the right neighbor by coalescing with it
     if (rightFree && (blockSize + rightSize >= matchedBlockSize))
     {
+        //We need to get the right neighbor to remove it from the list and then 
+        //update the headers and footers of the block to match the new heap space that is coalesced with the right neighbor
         removeFoundBlock(rightNeighbor);
         size_t combinedSize = blockSize + rightSize;
 
@@ -465,6 +511,7 @@ void *mm_realloc(void *ptr, size_t size)
     }
 
     void *newPtr = mm_malloc(size); //Allocate a new block of the requested size
+    //If the allocation fails, return NULL
     if (newPtr == NULL)
     {
         return NULL; // Allocation failed
@@ -472,7 +519,9 @@ void *mm_realloc(void *ptr, size_t size)
 
     size_t oldSize = blockSize - 16; // Calculate the size of the old block's payload
     size_t copySize;
-    if (oldSize< size) {
+    //Copy the data from the old block to the new block, 
+    // but only up to the minimum of the old size and the new size to prevent overflow
+    if (oldSize < size) {
         copySize = oldSize;
     }
     else
@@ -480,7 +529,7 @@ void *mm_realloc(void *ptr, size_t size)
         copySize = size;
     }
 
-    memcpy(newPtr, ptr, copySize);
+    memcpy(newPtr, ptr, copySize); // Copy the data from the old block to the new block
     mm_free(ptr); // Free the old block
     return newPtr; // Return the pointer to the newly allocated block
 }
