@@ -156,11 +156,9 @@ static void addBlocks(segLists *blocksAdd)
 //need to call this helper method which catches and expands the heap
 static segLists *expandHeap(size_t defaultSize)
 {
-   size_t newSize;
-   newSize = (defaultSize + (ALIGNMENT - 1)) & ~ (ALIGNMENT - 1); //Applying the same expand size formula here 
 
    //Now we call the mem_sbrk() to initalize the heap space like in mm_init()
-   char *newHeap = mem_sbrk(newSize);
+   char *newHeap = mem_sbrk(defaultSize);
    if (newHeap == (void*) -1)
    {
         return NULL;
@@ -169,19 +167,43 @@ static segLists *expandHeap(size_t defaultSize)
    //Now that we called that we need to rewrite the headers for the heap position
    //that was updated at mm_init() and footers
    segLists *overWriteHead = (segLists * )(newHeap - 8);
-   overWriteHead -> bitHeader = createSpace(newSize, 0);
 
-   size_t *overWriteFoot = (size_t *)(newHeap + newSize - 16);
-   *overWriteFoot = createSpace(newSize , 0);
+   size_t leftFooter = *((size_t *)((char *)overWriteHead - 8));
+   int leftFree = !allocateBits(leftFooter);
+   size_t leftSize = validBits(leftFooter);
 
-   //Then we overWrite at end 
-   size_t *overWriteEnd = (size_t *)(newHeap + newSize - 8);
-   *overWriteEnd = createSpace(0, 1);
+   if (leftFree)
+   {
+        segLists *leftNeighbor = (segLists *)((char *)overWriteHead - leftSize);
+        removeFoundBlock(leftNeighbor);
+        size_t newSize = defaultSize + leftSize;
 
-   //Want to call the addBlocks to expand the list now
-   addBlocks((segLists *) (newHeap - 8));
+        leftNeighbor -> bitHeader = createSpace(newSize, 0);
+        size_t *newFooter = (size_t *)((char *)leftNeighbor + newSize - 8);
+        *newFooter = createSpace(newSize, 0);
 
-   return (segLists* )(newHeap - 8); //returns the free block of the newHeap
+        size_t *newEnd = (size_t *)((char *)leftNeighbor + newSize);
+        *newEnd = createSpace(0, 1);
+
+        addBlocks(leftNeighbor);
+        return leftNeighbor;
+   }
+   else 
+   {
+        overWriteHead -> bitHeader = createSpace(defaultSize, 0);
+
+        size_t *overWriteFoot = (size_t *)((char *)overWriteHead + defaultSize -8);
+        *overWriteFoot = createSpace(defaultSize , 0);
+
+        //Then we overWrite at end 
+        size_t *overWriteEnd = (size_t *)((char *)overWriteHead + defaultSize);
+        *overWriteEnd = createSpace(0, 1);
+
+        //Want to call the addBlocks to expand the list now
+        addBlocks(overWriteHead);
+
+        return overWriteHead; //returns the free block of the newHeap
+    }
 }
 
 //This method is performs all the proper initalizations like allocating the heap
@@ -202,11 +224,13 @@ int mm_init(void)
         return -1;
     }
 
+    
     //We do that by using fence blocks mentioned in the doc, so we allocate a tiny heap
     //region and mark the very start and very end as permenately allocated (removing edge cases)
     //Will use the helper method of the allocate to match the fence structure of the header, leftFence, space, rightFence, and end
     *(size_t* ) blockStart = 0;
 
+    
     //Starting at the header allocation where we need to fill in the 8 bytes
     size_t *headerFence = (size_t *) ((char *) blockStart + 8);
     *headerFence = createSpace(16, 1);
@@ -222,6 +246,7 @@ int mm_init(void)
 
     //Points the byte to the proper heap position after allocation of the right fence
     updatedHeap = blockStart + 24;
+
     return 0;
 }
 
@@ -239,17 +264,8 @@ void *mm_malloc(size_t size)
         return NULL;
     }
 
-    //After inital check, we need to add 8 bytes to the header (so later the pointers can be aligned properly
-    //to the 16 bytes)
-    if (size <= (minBlockSize - 8))
-    {
-        matchedBlockSize = minBlockSize;
-    }
-    else 
-    {
-        //Otherwise we expand and adjust the matchedsize to meet the 16 and include the header/footer
-        matchedBlockSize = (size + 16 + (ALIGNMENT - 1)) & ~(ALIGNMENT - 1);
-    }
+    //Expand and adjust the matchedsize to meet the 16 and include the header/footer
+    matchedBlockSize = (size + 16 + (ALIGNMENT - 1)) & ~(ALIGNMENT - 1);
 
     //Calling on the foundBlock method that matches or either having to expand the heap
     segLists *ptrBlock = foundBlock(matchedBlockSize);
@@ -293,7 +309,7 @@ void *mm_malloc(size_t size)
         //and just do the instant split
         ptrBlock -> bitHeader = createSpace(largeBlock, 1);
         size_t *instantSplit = (size_t *)((char*) ptrBlock + largeBlock - 8);
-        *instantSplit = createSpace(matchedBlockSize, 1);
+        *instantSplit = createSpace(largeBlock, 1);
     }
 
     return (void *) ((char* )ptrBlock + 8); //returns the pointer to the proper block
@@ -310,13 +326,13 @@ void mm_free(void *ptr)
     segLists *block = (segLists *)((char *)ptr - 8);
     size_t blockSize = validBits(block -> bitHeader);
 
-    //Gets the neighbors of the block to check later for coalescing
-    segLists *rightNeighbor = (segLists *)((char *)block + validBits(block->bitHeader));
-    segLists *leftNeighbor = (segLists *)((char *)block - leftSize);
-
     //Get the footer and the size of the left neighbor
     size_t leftFooter = *((size_t *)((char *)block - 8));
     size_t leftSize = validBits(leftFooter);
+
+    //Gets the neighbors of the block to check later for coalescing
+    segLists *rightNeighbor = (segLists *)((char *)block + validBits(block->bitHeader));
+    segLists *leftNeighbor = (segLists *)((char *)block - leftSize);
 
     //Free the block by setting the allocated bit to 0
     block->bitHeader = createSpace(blockSize, 0);
@@ -324,8 +340,10 @@ void mm_free(void *ptr)
     *blockFooter = createSpace(blockSize, 0);
 
     //Check if the right and left neighbors are free to coalesce
-    int rightFree = !allocateBits(rightNeighbor -> bitHeader);
-    int leftFree = !allocateBits(leftFooter);
+    int rightFree = !allocateBits(rightNeighbor -> bitHeader) &&
+        validBits(rightNeighbor -> bitHeader) >= minBlockSize;
+    int leftFree = !allocateBits(leftFooter) &&
+        leftSize >= minBlockSize;
 
     //No coalescing since both neightbors are allocated, so the block is just added to the free list
     if (!rightFree && !leftFree)
@@ -371,5 +389,102 @@ void mm_free(void *ptr)
 
 void *mm_realloc(void *ptr, size_t size)
 {
+    //Case where the pointer is null, so follow project specs and treat it as a malloc call
+    if (ptr == NULL)
+    {
+        return mm_malloc(size);
+    }
 
+    //Case where the size is 0, so follow project specs and treat it as a free call
+    if (size == 0)
+    {
+        mm_free(ptr);
+        return NULL;
+    }
+
+    //Get the block of the pointer and the size that needs to be reallocated
+    segLists *block = (segLists *)((char *)ptr - 8);
+    size_t blockSize = validBits(block -> bitHeader);
+
+    size_t matchedBlockSize = (size + 16 + (ALIGNMENT - 1)) & ~(ALIGNMENT - 1);
+
+    //If the new size is smaller than or equal to the current block size, we can just return the same pointer
+    if (matchedBlockSize <= blockSize)
+    {
+        return ptr;
+    }
+
+    segLists *rightNeighbor = (segLists *)((char *)block + blockSize);
+    int rightFree = !allocateBits(rightNeighbor -> bitHeader);
+    size_t rightSize = validBits(rightNeighbor -> bitHeader);
+
+    if (rightFree && (blockSize + rightSize) >= matchedBlockSize)
+    {
+        removeFoundBlock(rightNeighbor);
+        size_t combinedSize = blockSize + rightSize;
+        size_t remainderSize = combinedSize - matchedBlockSize;
+
+        if (remainderSize >= minBlockSize)
+        {
+            block -> bitHeader = createSpace(matchedBlockSize, 1);
+            size_t *splitHeads = (size_t *)((char *)block + matchedBlockSize - 8);
+            *splitHeads = createSpace(matchedBlockSize, 1);
+
+            segLists *rewritten = (segLists *)((char *) block + matchedBlockSize);
+            rewritten -> bitHeader = createSpace(remainderSize, 0);
+
+            size_t *splitFoot = (size_t *) ((char *) rewritten + remainderSize - 8);
+            *splitFoot = createSpace(remainderSize, 0);
+
+            addBlocks(rewritten);
+        }
+        else
+        {
+            block -> bitHeader = createSpace(combinedSize, 1);
+            size_t *instantSplit = (size_t *)((char*) block + combinedSize - 8);
+            *instantSplit = createSpace(combinedSize, 1);
+        }
+
+        return ptr;
+    }
+
+    if (rightSize == 0 && !rightFree)
+    {
+        size_t extraSize = matchedBlockSize - blockSize;
+
+        char *expansion = mem_sbrk(extraSize);
+        if (expansion == (void*) -1)
+        {
+            return NULL;
+        }
+
+        block -> bitHeader = createSpace(matchedBlockSize, 1);
+        size_t *newFooter = (size_t *)((char *)block + matchedBlockSize - 8);
+        *newFooter = createSpace(matchedBlockSize, 1);
+
+        size_t *newEnd = (size_t *)((char *)block + matchedBlockSize);
+        *newEnd = createSpace(0, 1);
+
+        return ptr;
+    }
+
+    void *newPtr = mm_malloc(size); //Allocate a new block of the requested size
+    if (newPtr == NULL)
+    {
+        return NULL; // Allocation failed
+    }
+
+    size_t oldSize = blockSize - 16; // Calculate the size of the old block's payload
+    size_t copySize;
+    if (oldSize< size) {
+        copySize = oldSize;
+    }
+    else
+    {
+        copySize = size;
+    }
+
+    memcpy(newPtr, ptr, copySize);
+    mm_free(ptr); // Free the old block
+    return newPtr; // Return the pointer to the newly allocated block
 }
