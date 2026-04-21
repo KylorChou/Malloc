@@ -80,30 +80,35 @@ static inline int binBlockRange(size_t request)
 //first available block, preventing expanded seraches for larger allocations
 static segLists *foundBlock(size_t adjustedSize)
 {
-    //We now want to search the free lists, as need to go through the fits
-    //and remove it, split, mark, and return the pointer 
-    segLists *matchBlock; 
 
     int sizeBlock = binBlockRange(adjustedSize); //Finds the bin range of block than we can use to loop
+    //We now want to search the free lists, as need to go through the fits
+    //and remove it, split, mark, and return the pointer 
+    segLists *matchBlock;
     //through the bins and update to our segLists
     for (int z = sizeBlock; z < totalBins; z++)
     {
         matchBlock = freeLists[z]; //Fills up the foundBlock list with the bytes 
+        int searchCount = 0;
         //Keeps searching until we find a block where it has to be removed from seg
         while (matchBlock != NULL)
         {
-            //This check is important as it able to exactly check if its the right size
-            //for the specific block
             if (validBits(matchBlock -> bitHeader) >= adjustedSize)
             {
-                return matchBlock;
+                return matchBlock; //If we found a block that is big enough we return it
             }
             //Otherwise we keep moving through the list of the foundblock and check at the next pos
             //again 
             matchBlock = matchBlock -> nextPos;
+            searchCount++;
+
+            if (searchCount > 4)
+            {
+                break;
+            }
         }
     }
-    return NULL;
+    return NULL; //If we went through all the bins and found nothing we return null
 }
 
 //Another helper method as mentioned will remove the block that is found
@@ -271,7 +276,16 @@ void *mm_malloc(size_t size)
     segLists *ptrBlock = foundBlock(matchedBlockSize);
     if (ptrBlock == NULL)
     {
-        ptrBlock = expandHeap(matchedBlockSize);
+        size_t expandSize;
+        if (matchedBlockSize > 4096)
+        {   
+            expandSize = matchedBlockSize;
+        }
+        else 
+        {
+            expandSize = 4096;
+        }
+        ptrBlock = expandHeap(expandSize);
         //No memory left
         if (ptrBlock == NULL)
         {
@@ -287,21 +301,21 @@ void *mm_malloc(size_t size)
     size_t largeBlock = validBits(ptrBlock -> bitHeader);
     size_t remainderFound = largeBlock - matchedBlockSize; //remainder result of split
 
-    if (remainderFound >= minBlockSize)
+    if (remainderFound >= 32)
     {
+
         //Once again we need to reapply headers and footers like in the expandHeap method
         ptrBlock -> bitHeader = createSpace(matchedBlockSize, 1);
-        size_t *splitHeads = (size_t *)((char *)ptrBlock + matchedBlockSize - 8);
-        *splitHeads = createSpace(matchedBlockSize, 1);
-
-        //Once that is allocated with the space we can actually rewrite them
-        segLists *rewritten = (segLists *)((char *) ptrBlock + matchedBlockSize);
-        rewritten -> bitHeader = createSpace(remainderFound, 0); //the remainder size
+        size_t *splitFoot = (size_t *)((char *)ptrBlock + matchedBlockSize - 8);
+        *splitFoot = createSpace(matchedBlockSize, 1);
 
         //We then do the split on header/footer
-        size_t *splitFoot = (size_t *) ((char *) rewritten + remainderFound - 8);
-        *splitFoot = createSpace(remainderFound, 0);
-        addBlocks(rewritten);   
+        segLists *rewritten = (segLists *)((char *)ptrBlock + matchedBlockSize);
+        rewritten -> bitHeader = createSpace(remainderFound, 0); 
+        size_t *remFoot = (size_t *)((char *)rewritten + remainderFound - 8);
+        *remFoot = createSpace(remainderFound, 0);
+
+        addBlocks(rewritten); //returns the pointer to the proper block
     }
     else 
     {
@@ -402,11 +416,11 @@ void *mm_realloc(void *ptr, size_t size)
         return NULL;
     }
 
+    size_t matchedBlockSize = (size + 16 + (ALIGNMENT - 1)) & ~(ALIGNMENT - 1);// Adjusted size to include header/footer and align to 16 bytes
+
     //Get the block of the pointer and the size that needs to be reallocated
     segLists *block = (segLists *)((char *)ptr - 8);
     size_t blockSize = validBits(block -> bitHeader);
-
-    size_t matchedBlockSize = (size + 16 + (ALIGNMENT - 1)) & ~(ALIGNMENT - 1);
 
     //If the new size is smaller than or equal to the current block size, we can just return the same pointer
     if (matchedBlockSize <= blockSize)
@@ -418,44 +432,14 @@ void *mm_realloc(void *ptr, size_t size)
     int rightFree = !allocateBits(rightNeighbor -> bitHeader);
     size_t rightSize = validBits(rightNeighbor -> bitHeader);
 
-    if (rightFree && (blockSize + rightSize) >= matchedBlockSize)
-    {
-        removeFoundBlock(rightNeighbor);
-        size_t combinedSize = blockSize + rightSize;
-        size_t remainderSize = combinedSize - matchedBlockSize;
-
-        if (remainderSize >= minBlockSize)
-        {
-            block -> bitHeader = createSpace(matchedBlockSize, 1);
-            size_t *splitHeads = (size_t *)((char *)block + matchedBlockSize - 8);
-            *splitHeads = createSpace(matchedBlockSize, 1);
-
-            segLists *rewritten = (segLists *)((char *) block + matchedBlockSize);
-            rewritten -> bitHeader = createSpace(remainderSize, 0);
-
-            size_t *splitFoot = (size_t *) ((char *) rewritten + remainderSize - 8);
-            *splitFoot = createSpace(remainderSize, 0);
-
-            addBlocks(rewritten);
-        }
-        else
-        {
-            block -> bitHeader = createSpace(combinedSize, 1);
-            size_t *instantSplit = (size_t *)((char*) block + combinedSize - 8);
-            *instantSplit = createSpace(combinedSize, 1);
-        }
-
-        return ptr;
-    }
-
     if (rightSize == 0 && !rightFree)
     {
         size_t extraSize = matchedBlockSize - blockSize;
 
-        char *expansion = mem_sbrk(extraSize);
-        if (expansion == (void*) -1)
+        char *expandPtr = mem_sbrk(extraSize);
+        if (expandPtr == (void *) -1)
         {
-            return NULL;
+            return NULL; // Failed to expand the heap
         }
 
         block -> bitHeader = createSpace(matchedBlockSize, 1);
@@ -464,6 +448,18 @@ void *mm_realloc(void *ptr, size_t size)
 
         size_t *newEnd = (size_t *)((char *)block + matchedBlockSize);
         *newEnd = createSpace(0, 1);
+
+        return ptr;
+    }
+
+    if (rightFree && (blockSize + rightSize >= matchedBlockSize))
+    {
+        removeFoundBlock(rightNeighbor);
+        size_t combinedSize = blockSize + rightSize;
+
+        block -> bitHeader = createSpace(combinedSize, 1);
+        size_t *newFooter = (size_t *) ((char *) block + combinedSize - 8);
+        *newFooter = createSpace(combinedSize, 1);
 
         return ptr;
     }
