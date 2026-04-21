@@ -102,13 +102,6 @@ static segLists *foundBlock(size_t adjustedSize)
             //again 
             matchBlock = matchBlock -> nextPos;
             searchCount++;
-
-            //If we search through more than 4 blocks in the list we break out and move to the next bin to search for a fit
-            //this is to prevent searching through the whole list and just search through the first 4 blocks of the list to find a match
-            if (searchCount > 4)
-            {
-                break;
-            }
         }
     }
     return NULL; //If we went through all the bins and found nothing we return null
@@ -136,6 +129,9 @@ static void removeFoundBlock(segLists *blockRemove)
         blockRemove -> nextPos -> prevPos = blockRemove -> prevPos;
     }
 
+    //Ensure that there is space for the blockRemove is not filled anymore
+    assert(blockRemove != NULL);
+
     //Cleaning up any extra 
     blockRemove -> prevPos = NULL;
     blockRemove -> nextPos = NULL;
@@ -158,6 +154,7 @@ static void addBlocks(segLists *blocksAdd)
     }
 
     freeLists[inBin2] = blocksAdd;
+    assert(blocksAdd != NULL); //Verify that the blocks added are filled 
 }
 
 //If the block is not found then it could possible overwrite on other allocated chunks, so we 
@@ -246,12 +243,10 @@ int mm_init(void)
         return -1;
     }
 
-    
     //We do that by using fence blocks mentioned in the doc, so we allocate a tiny heap
     //region and mark the very start and very end as permenately allocated (removing edge cases)
     //Will use the helper method of the allocate to match the fence structure of the header, leftFence, space, rightFence, and end
     *(size_t* ) blockStart = 0;
-
     
     //Starting at the header allocation where we need to fill in the 8 bytes
     size_t *headerFence = (size_t *) ((char *) blockStart + 8);
@@ -303,6 +298,10 @@ void *mm_malloc(size_t size)
         {   
             expandSize = matchedBlockSize;
         }
+        else if (matchedBlockSize <= 96)
+        {
+            expandSize = matchedBlockSize * 4;
+        }
         else 
         {
             expandSize = 4096;
@@ -323,7 +322,7 @@ void *mm_malloc(size_t size)
     size_t largeBlock = validBits(ptrBlock -> bitHeader);
     size_t remainderFound = largeBlock - matchedBlockSize; //remainder result of split
 
-    if (remainderFound >= 32)
+    if (remainderFound >= minBlockSize && remainderFound >= matchedBlockSize / 4)
     {
 
         //Once again we need to reapply headers and footers like in the expandHeap method
