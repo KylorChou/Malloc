@@ -15,6 +15,9 @@
 
 #define totalBins 20
 #define minBlockSize 32 //The min block that includes both the pointers, header, and aligned
+#define smallBlockCap 64 //This is the max amount of requests that the small block can take
+#define smallBlockSize 32 //Max block size it can be
+#define smallHeapSize 4096 //The heap allocation need for the small blocks
 
 //Defined team name
 team_t team = {
@@ -338,6 +341,13 @@ int mm_init(void)
     updatedHeap = blockStart + 24;
 
     return 0;
+}
+
+//This method is a helper method that is designed to handle the smaller blocks of allocations 
+//that should remove the ability to create fragementation by just preslicing them
+static void *smallBlock(void)
+{
+    
 }
 
 //This method is responisble for returning a pointer to an allocated block at the
