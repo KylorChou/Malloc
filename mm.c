@@ -13,7 +13,7 @@
 #include "memlib.h"
 #include "config.h"
 
-#define totalBins 15 
+#define totalBins 20
 #define minBlockSize 32 //The min block that includes both the pointers, header, and aligned
 
 //Defined team name
@@ -63,15 +63,88 @@ static inline size_t validBits(size_t bits)
 static inline int binBlockRange(size_t request)
 {
     //We do this to shorten down the searching (instead of having to start in single, massive list of blocks)
-    for (int v = 0; v < totalBins - 1; v++)
+    //Instead of shortening down the search we need to expand the search into a massive list of blocks
+    //to see where the request of the index is marked comapred to the minBlockSize to fill up the bits
+
+    //We make this giant if statement instead of our previous loop because the binary traces we are having issues 
+    //with have tight classes so we need to make sure every instance iteration of the request is caught
+    if (request <= 32)
     {
-        //Comparing to see where the request of the index marked is compared to the minBlockSize
-        //to fill up the bits
-        if (request <= (minBlockSize << v))
-        {
-            return v;
-        }
+        return 0;
     }
+    if (request <= 48)
+    {
+        return 1;
+    }
+    if (request <= 64)
+    {
+        return 2;
+    }
+    if (request <= 80)
+    {
+        return 3;
+    }
+    if (request <= 96)
+    {
+        return 4;
+    }
+    if (request <= 112)
+    {
+        return 5;
+    }
+    if (request <= 128)
+    {
+        return 6;
+    }
+    if (request <= 192)
+    {
+        return 7;
+    }
+    if (request <= 256)
+    {
+        return 8;
+    }
+    if (request <= 320)
+    {
+        return 9;
+    }
+    if (request <= 512)
+    {
+        return 10;
+    }
+    if (request <= 1024)
+    {
+        return 11;
+    }
+    if (request <= 4096)
+    {
+        return 12;
+    }
+    if (request <= 16384)
+    {
+        return 13;
+    }
+    if (request <= 65536)
+    {
+        return 14;
+    }
+    if (request <= 262144)
+    {
+        return 15;
+    }
+    if (request <= 524288)
+    {
+        return 16;
+    }
+    if (request <= 1048576)
+    {
+        return 17;
+    }
+    if (request <= 4194304)
+    {
+        return 18;
+    }
+
     return totalBins - 1;  //If larger we just get the last one of the total bins
 }
 
@@ -179,8 +252,8 @@ static segLists *expandHeap(size_t defaultSize)
    size_t leftSize = validBits(leftFooter);
 
    //If the left neighbor is free we want to coalesce with it and expand the heap space by 
-   //updating the headers and footers of the left neighbor
-   if (leftFree)
+   //updating the headers and footers of the left neighbor and if its worth mergining to avoid agressive spliting
+   if (leftFree && leftSize >= 4096)
    {
         //We need to get the left neighbor to remove it from the list and then update the 
         //headers and footers of the left neighbor to match the new heap space
@@ -283,6 +356,10 @@ void *mm_malloc(size_t size)
 
     //Expand and adjust the matchedsize to meet the 16 and include the header/footer
     matchedBlockSize = (size + 16 + (ALIGNMENT - 1)) & ~(ALIGNMENT - 1);
+    if (matchedBlockSize < minBlockSize)
+    {
+        matchedBlockSize = minBlockSize;
+    }
 
     //Calling on the foundBlock method that matches or either having to expand the heap
     segLists *ptrBlock = foundBlock(matchedBlockSize);
@@ -322,7 +399,7 @@ void *mm_malloc(size_t size)
     size_t largeBlock = validBits(ptrBlock -> bitHeader);
     size_t remainderFound = largeBlock - matchedBlockSize; //remainder result of split
 
-    if (remainderFound >= minBlockSize && remainderFound >= matchedBlockSize / 4)
+    if (remainderFound >= minBlockSize)
     {
 
         //Once again we need to reapply headers and footers like in the expandHeap method
@@ -450,6 +527,10 @@ void *mm_realloc(void *ptr, size_t size)
 
     // Adjusted size to include header/footer and align to 16 bytes
     size_t matchedBlockSize = (size + 16 + (ALIGNMENT - 1)) & ~(ALIGNMENT - 1);
+    if (matchedBlockSize < minBlockSize) 
+    {
+        matchedBlockSize = minBlockSize;
+    }
 
     //Get the block of the pointer and the size that needs to be reallocated
     segLists *block = (segLists *)((char *)ptr - 8);
@@ -491,6 +572,36 @@ void *mm_realloc(void *ptr, size_t size)
 
         //Return the same pointer since we were able to expand into the right neighbor without having to allocate a new block
         return ptr;
+    }
+
+    //Need to account for a condition where the right neighbor is free but the combined size is 
+    //still not enough so now we need to expand heap
+    if (rightFree && validBits(rightNeighbor -> bitHeader) > 0 && 
+            blockSize + rightSize < matchedBlockSize)
+    {
+        //We need to get the combined amount and subtract it by the matchedBlock size
+        //this gives us the remaining size left that we can compare, befoore then expanding
+        //by coalescing with it 
+        size_t combinedSize = blockSize + rightSize;
+        size_t stillSizeLeft = matchedBlockSize - combinedSize;
+
+        char* extraSize = mem_sbrk(stillSizeLeft);
+        if (extraSize != (void*) -1)
+        {
+            //This is where we can remove that block from the right neighbor
+            //and instead update the headers and footers liekwise to match the new space of the 
+            //added block
+            removeFoundBlock(rightNeighbor);
+            block -> bitHeader = createSpace(matchedBlockSize, 1);
+
+            size_t *newBlockFooter = (size_t*)((char*)block + matchedBlockSize -8);
+            *newBlockFooter = createSpace(matchedBlockSize, 1);
+            //Grows the heap now to cover the gap left
+            size_t *newExpansion = (size_t*)((char*)block + matchedBlockSize);
+            *newExpansion = createSpace(0, 1);
+
+            return ptr;
+        }
     }
 
     //If the right neighbor is free and the combined size of the current block and the 
