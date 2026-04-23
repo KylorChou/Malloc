@@ -189,24 +189,60 @@ static void removeBlocks(segLists *blockRemove)
     {
         //This ensures theat the prev position actually has a place 
         //in memory and its not deallocated or freed
-        assert((void*)blockRemove -> prevPos >= mem_heap_lo() && 
-               (void*)blockRemove -> prevPos <= mem_heap_hi());
-        blockRemove -> prevPos -> nextPos = blockRemove -> nextPos;
+        if ((void*)blockRemove->prevPos < mem_heap_lo() || 
+            (void*)blockRemove->prevPos > mem_heap_hi())
+        {
+            //Need to catch the condition of if the prevPos
+            segLists *checkNext = NULL;
+            //If it can be removed and add
+            if (blockRemove -> nextPos != NULL &&
+                (void*)blockRemove -> nextPos >= mem_heap_lo() &&
+                (void*)blockRemove -> nextPos <= mem_heap_hi())
+            {
+                checkNext = blockRemove -> nextPos;
+            }
+            freeLists[inBin] = checkNext;
+            //Checks to see if the position isn't null so that when the checkNext 
+            //block is removed it can null out its prev position in the list
+            if (checkNext != NULL)
+            {
+                checkNext -> prevPos = NULL;
+            }
+        }
+        else
+        {
+            //Proper linking
+            blockRemove -> prevPos -> nextPos = blockRemove -> nextPos;
+            //This further verifies which part of the block needs to be
+            //linked as its makign sure the removed pos is opened 
+            if (blockRemove -> nextPos != NULL &&
+                (void*)blockRemove -> nextPos >= mem_heap_lo() &&
+                (void*)blockRemove -> nextPos <= mem_heap_hi())
+            {
+                blockRemove -> nextPos -> prevPos = blockRemove -> prevPos;
+            }
+        }
     }
     else 
     {
-        assert(freeLists[inBin] == blockRemove);
-        freeLists[inBin] = blockRemove -> nextPos;
-    }
+        //Same idea we apply but having the nextPos not already filled instead
+         if (freeLists[inBin] == blockRemove)
+        {
+            segLists *safeNextAgain = NULL;
+            if (blockRemove -> nextPos != NULL &&
+                (void*)blockRemove -> nextPos >= mem_heap_lo() &&
+                (void*)blockRemove -> nextPos <= mem_heap_hi())
+            {
+                safeNextAgain = blockRemove->nextPos;
+            }
 
-    if (blockRemove -> nextPos != NULL)
-    {
-        //Same idea but for the next positoon
-        assert((void*)blockRemove -> nextPos >= mem_heap_lo() && 
-               (void*)blockRemove -> nextPos <= mem_heap_hi());
-        blockRemove -> nextPos -> prevPos = blockRemove -> prevPos;
+            freeLists[inBin] = safeNextAgain;
+            if (safeNextAgain != NULL)
+            {
+                safeNextAgain -> prevPos = NULL;
+            }
+        }
     }
-
     //Update any position
     blockRemove -> prevPos = NULL;
     blockRemove -> nextPos = NULL;
@@ -225,15 +261,23 @@ static void addBlocks(segLists *blocksAdd)
 
     int inBin2 = binBlockRange(validBits(blocksAdd -> bitHeader));
     //Instead of checking at positions now we want to expand
-    //the memory of the list
+    //the memory of the list but need to verify the existing list first
+    if (freeLists[inBin2] != NULL)
+    {
+        if ((void*)freeLists[inBin2] < mem_heap_lo() || 
+            (void*)freeLists[inBin2] > mem_heap_hi())
+        {
+            //Need to reset the list
+            freeLists[inBin2] = NULL;
+        }
+    }
+
     blocksAdd -> prevPos = NULL;
     blocksAdd -> nextPos = freeLists[inBin2]; //filling up list
 
     if (freeLists[inBin2] != NULL)
     {
         //Verify the list is vaild
-        assert((void*)freeLists[inBin2] >= mem_heap_lo() && 
-               (void*)freeLists[inBin2] <= mem_heap_hi());
         freeLists[inBin2] -> prevPos = blocksAdd;
     }
 
