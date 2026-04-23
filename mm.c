@@ -290,7 +290,6 @@ static void addBlocks(segLists *blocksAdd)
 static segLists *foundBlock(size_t adjustedSize)
 {
     int sizeBlock = binBlockRange(adjustedSize); //Finds the bin range of block than we can use to loop
-
     //We now want to search the free lists, as need to go through the fits
     //and remove it, split, mark, and return the pointer 
     //through the bins and update to our segLists
@@ -298,18 +297,33 @@ static segLists *foundBlock(size_t adjustedSize)
     {
         segLists *matchBlock = freeLists[z]; //Fills up the foundBlock list with the bytes 
 
+        //Instead of waiting to search through to find the block we want to verify
+        //first before the secondary search it has a vaild pointer
+        if (matchBlock != NULL && ((void*)matchBlock < mem_heap_lo() || (void*)matchBlock > mem_heap_hi()))
+        {
+            freeLists[z] = NULL; 
+            continue;
+        }
+
         //The first 4 blocks of the list to find a match
         //Keeps searching until we find a block where it has to be removed from seg
         while (matchBlock != NULL)
         {   
-            //Verify that the pointer has a vaild address to use if not then we should skip
+            //Same verify that the pointer has a vaild address to use if not then we should skip
             if ((void*)matchBlock < mem_heap_lo() || (void*)matchBlock > mem_heap_hi()) 
             {
-                matchBlock = matchBlock -> nextPos;
-                continue;;
+                freeLists[z] = NULL;
+                break;
             }
 
             size_t blockSize = validBits(matchBlock->bitHeader);
+            //Check to make sure nothing in the blockSize is corrupted/causing faults
+            if (blockSize == 0)
+            {
+                freeLists[z] = matchBlock -> nextPos;
+                break;
+            }
+
             //If we found a block that is big enough we return it
             if (allocateBits(matchBlock -> bitHeader) == 0 && blockSize >= adjustedSize) 
             {
@@ -318,7 +332,13 @@ static segLists *foundBlock(size_t adjustedSize)
 
             //Otherwise we keep moving through the list of the foundblock and check at the next pos
             //again 
-            matchBlock = matchBlock -> nextPos;
+            segLists *nextBlock = matchBlock -> nextPos;
+            if (nextBlock != NULL && ((void*)nextBlock < mem_heap_lo() || (void*)nextBlock > mem_heap_hi()))
+            {
+                nextBlock -> nextPos = NULL;
+                break;
+            }
+            matchBlock = nextBlock;
         }
     }
     return NULL; //If we went through all the bins and found nothing we return null
@@ -391,7 +411,7 @@ static segLists *coalesceBlocks(segLists *blocks)
             if ((void*)left >= mem_heap_lo() && (void*)left <= mem_heap_hi())
             {
                 // Only coalesce if header and footer agree
-                if (left->bitHeader == leftFooters)
+                if (left -> bitHeader == leftFooters)
                 {
                     leftFreed = 1;
                 }
@@ -406,35 +426,29 @@ static segLists *coalesceBlocks(segLists *blocks)
     //if both neighbors are allocated, meaning no coalescing since both neightbors are allocated, 
     //so the block is just added to the free list
     int rightFreed = 0;
-    if ((void*) right <= mem_heap_hi() && validBits(right -> bitHeader) > 0)
+    if ((void*) right <= mem_heap_lo() && (void*)right <= mem_heap_hi())
     {
-        //Check to see if its allocated 
         size_t rightAlloc = right -> bitHeader;
         size_t rightSize = validBits(rightAlloc);
 
-        if (rightSize == 0)
-        {
-            rightFreed = 0;
-        }
+        //Check to see if its allocated, and aligned with the heap properly
+        size_t maxSize = (size_t)((char*)mem_heap_hi() - (char*)right + wordSize);
+        int vaildSize = (rightSize >= minBlockSize) && (rightSize % ALIGNMENT == 0) 
+            && (rightSize <= maxSize); 
 
-        //If its vaild block
-        else if (rightSize > 0)
+        //If its vaild block in size
+        if (vaildSize && !allocateBits(rightAlloc))
         {
             //Here we verify if its the right heap by seeing it if matches the headers/footers
             //(refactored how the old free did the searching with the neighbors basically)
-            if (!allocateBits(rightAlloc))
+            size_t *rightFooter = blockFooter(right, validBits(right -> bitHeader));
+            
+            //Verify footer is in heap and matches header
+            if ((void*)rightFooter >= mem_heap_lo() &&
+                (void*)rightFooter <= mem_heap_hi() &&
+                *rightFooter == rightAlloc)
             {
-                //Verify the block is large enough to have a valid footer
-                if (rightSize >= minBlockSize)
-                {
-                    size_t *rightFooter = blockFooter(right, validBits(right -> bitHeader));
-                    //Verify footer is in heap and matches header
-                    if ((void*)rightFooter <= mem_heap_hi() && 
-                        *rightFooter == rightAlloc)
-                    {
-                        rightFreed = 1;
-                    }
-                }
+                rightFreed = 1;
             }
         }
     }
@@ -694,7 +708,12 @@ void mm_free(void *ptr)
     assert(ptr >= mem_heap_lo() && ptr <= mem_heap_hi()); //Check if the pointer is within the heap bounds
 
     //Gets the block of the pointer and the size that needs to be freed
+    //and check to make sure nothing is being double freed
     segLists *block = (segLists *)((char *)ptr - 2 * wordSize);
+    if (block -> bitHeader == 0)
+    {
+        return;
+    }
 
     assert(allocateBits(block->bitHeader) == 1); //Check if the block is actually allocated before freeing
     size_t blockSize = validBits(block -> bitHeader);
