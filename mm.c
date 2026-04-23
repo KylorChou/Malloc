@@ -306,7 +306,7 @@ static segLists *expandHeap(size_t defaultSize)
 
     //Then we overWrite at end with intalized pointers and use mem_heap_hi() 
     //to return the address of the last vaild byte
-    size_t *overWriteEnd = (size_t*)((char*)mem_heap_hi() - 7);
+    size_t *overWriteEnd = (size_t*)((char*)overWriteHead + defaultSize);
     *overWriteEnd = createSpace(0, 1);
 
     overWriteHead -> prevPos = NULL;
@@ -398,6 +398,39 @@ static segLists *coalesceBlocks(segLists *blocks)
     //Second case based on our previous free implementation is coalesce with the right neighbor since it is free
     if (rightFreed && !leftFreed)
     {
+
+        //Need to do checks to make sure that the right can be reached in the free list
+        //we do this by evaulting the prevPos and nextPos
+        int inList = 0;
+        if (right -> prevPos == NULL)
+        {
+            //If its in the bin then we check
+            int inRightBin = binBlockRange(validBits(right -> bitHeader));
+            if (freeLists[inRightBin] == right)
+            {
+                inList = 1;
+            }
+        }
+        //Otherwise we do a similar check to see if its even in the heap
+        //as we have been doing
+        else if ((void*)right -> prevPos >= mem_heap_lo()
+             && (void*)right -> prevPos <= mem_heap_hi())
+        {
+            inList = 1;
+        }
+
+        //The other case if it has a free header but not in the list so we 
+        //need to add its curr pos to the blocks
+        if (!inList)
+        {
+            //Same pointer reference again
+            blocks->prevPos = NULL;
+            blocks->nextPos = NULL;
+
+            addBlocks(blocks);
+            return blocks;
+        }
+
         //Don't need to do the constant update of new headers and footers like before 
         removeBlocks(right);
         sizes += validBits(right -> bitHeader);
@@ -406,8 +439,8 @@ static segLists *coalesceBlocks(segLists *blocks)
         //Reseting pointers
         blocks -> prevPos = NULL;
         blocks -> nextPos = NULL;
-        //Adding the block then
 
+        //Adding the block then
         addBlocks(blocks);
         return blocks;
     }
@@ -415,7 +448,34 @@ static segLists *coalesceBlocks(segLists *blocks)
     //Third case is with the left neighbor since it is free
     if (leftFreed && !rightFreed)
     {
+        //Apply the same concept above but for the left side
         segLists *left = leftNeighbor(blocks);
+        int inList2 = 0;
+
+        if (left -> prevPos == NULL)
+        {
+            int inLeftBin = binBlockRange(validBits(left->bitHeader));
+            if (freeLists[inLeftBin] == left)
+            {   
+                inList2 = 1;
+            }
+        }
+        //Same idea with the check in the heap but for left
+        else if ((void*)left -> prevPos >= mem_heap_lo() 
+            && (void*)left -> prevPos <= mem_heap_hi())
+        {   
+            inList2 = 1;
+        }
+
+        if (!inList2)
+        {
+            blocks -> prevPos = NULL;
+            blocks -> nextPos = NULL;
+
+            addBlocks(blocks);
+            return blocks;
+        }
+
         removeBlocks(left);
         sizes += validBits(leftFooters);
         writingBlockInfo(left, sizes, 0);
