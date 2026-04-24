@@ -1,5 +1,23 @@
 //This file will contain the four methods that we will be working on 
 //for p3
+
+//The block structure we used consisited header/footer with upper bits and 
+//an allocated low bit. Min block was around 32 bytes as that was the header + pointers + footer, with the alignment 
+//of 16 bytes. The free block structure used the fence structure mentioned in the doc
+//with the header, left fence, right fence having references to pointers that would link
+//into our segrgated free list. The heap structure we used took those fence blocks to elimate edge cases we found in
+//coalescing. The free list itself was organized with 15 segregated free lists, where each list had a block size of 32, 48, etc bytes
+//till it reached list 14 limit on bits. Also each list used the prev and next pointers allowing for easy traversal in any direction, 
+//and new blocks we added were inserted at the head of the list. So basically had a LIFO structure. 
+
+//Run down on how the list was minpulated with each of the methods, starting with malloc. Its main job was to basically search 
+//the bins were allocated from smallest that could fit a request, where each block was scanned around 4 bytes, before the next bin
+//was taken it. It did this because it was able to determine if the heap needed to be expanded based on the blocks themeselves, with not found blocks
+//cause the heap to expand and if they were found it caused them to be split with the remainder left becoming free lists. It called upon a series of 
+//helper methods to do this, like add and remove. mm_free basically marked the blocks free, writing headers/footers, before then coalesceing. Where it 
+//was inserted in the segregated list. The realloc method basically checked the neighbors to see if they were free first, or the heap was expanded at the
+//end. And finally the init() method set up the inital enviornment for the program itself. 
+
 //CS 3214
 //Spring 2025
 #include <stdio.h>
@@ -18,7 +36,7 @@
 
 //Defined team name
 team_t team = {
-    "TPCMBA",
+    "Proj3BRAH",
     "Ahmed Joyia", "aj1640",
     "Kylor Chou", "kylorc0624",
 };
@@ -80,7 +98,6 @@ static inline int binBlockRange(size_t request)
 //first available block, preventing expanded seraches for larger allocations
 static segLists *foundBlock(size_t adjustedSize)
 {
-
     int sizeBlock = binBlockRange(adjustedSize); //Finds the bin range of block than we can use to loop
     //We now want to search the free lists, as need to go through the fits
     //and remove it, split, mark, and return the pointer 
@@ -164,6 +181,9 @@ static void addBlocks(segLists *blocksAdd)
 //need to call this helper method which catches and expands the heap
 static segLists *expandHeap(size_t defaultSize)
 {
+    //Verify the size and allignment match the minBlock
+    assert(defaultSize % ALIGNMENT == 0);
+    assert(defaultSize >= minBlockSize);
 
    //Call the mem_sbrk() to initalize the heap space like in mm_init()
    char *newHeap = mem_sbrk(defaultSize);
@@ -246,7 +266,6 @@ int mm_init(void)
         return -1;
     }
 
-    
     //We do that by using fence blocks mentioned in the doc, so we allocate a tiny heap
     //region and mark the very start and very end as permenately allocated (removing edge cases)
     //Will use the helper method of the allocate to match the fence structure of the header, leftFence, space, rightFence, and end
